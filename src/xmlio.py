@@ -1,31 +1,33 @@
 """Strict XML records and XML response serialization."""
 
-from xml.etree import ElementTree as ET
+import xml.etree.ElementTree
 
 from src.db import SCHEMAS
 
 
 def encode(tag, values):
     """Encode a record or a list; escape text through ElementTree."""
-    root = ET.Element(tag)
+    root = xml.etree.ElementTree.Element(tag)
     if isinstance(values, list):
         for row in values:
-            root.append(ET.fromstring(encode("item", row)))
+            root.append(xml.etree.ElementTree.fromstring(encode("item", row)))
     else:
         for key, value in values.items():
-            child = ET.SubElement(root, key)
+            child = xml.etree.ElementTree.SubElement(root, key)
             if value is None:
                 child.set("null", "true")
             else:
                 child.text = str(value)
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return xml.etree.ElementTree.tostring(
+        root, encoding="utf-8", xml_declaration=True
+    )
 
 
 def decode(data, entity):
     """Read a flat XML record with only known, non-repeated fields."""
     if b"<!" in data:
         raise ValueError("XML declarations of entities are forbidden")
-    root = ET.fromstring(data)
+    root = xml.etree.ElementTree.fromstring(data)
     if root.tag != entity:
         raise ValueError("Unexpected XML root")
     values = {}
@@ -41,7 +43,7 @@ def decode(data, entity):
 
 def unpack(data):
     """Decode response values for the HTTP client."""
-    root = ET.fromstring(data)
+    root = xml.etree.ElementTree.fromstring(data)
     if root.tag == "error":
         raise ValueError(root.findtext("message"))
     if root.tag in {"people", "queries", "results", "report"}:

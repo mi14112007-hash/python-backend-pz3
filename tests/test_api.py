@@ -177,7 +177,7 @@ class ApiMachine(RuleBasedStateMachine):
                 self.api.query_adjust(1, person=MISSING_IDENTIFIER)
 
     @invariant()
-    def compare_tables_and_report(self):
+    def compare_tables(self):
         assert self.api.person_browse() == list(self.people.values())
         for identifier, person in self.people.items():
             assert self.api.person_browse(identifier=identifier) == [person]
@@ -185,6 +185,10 @@ class ApiMachine(RuleBasedStateMachine):
                 q for q in self.queries.values() if q["person"] == identifier
             ]
             assert self.api.query_browse(identifier) == expected
+        assert self.api.result_browse(MISSING_IDENTIFIER) == []
+
+    @invariant()
+    def compare_report(self):
         pairs = {
             (self.people[q["person"]]["locale"], q["content"])
             for q in self.queries.values()
@@ -194,7 +198,6 @@ class ApiMachine(RuleBasedStateMachine):
             dict(locale=locale, content=content)
             for locale, content in sorted(pairs)
         ]
-        assert self.api.result_browse(MISSING_IDENTIFIER) == []
 
     def teardown(self):
         self.app.extensions["jobs"].close()
