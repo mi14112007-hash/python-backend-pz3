@@ -192,7 +192,7 @@ class ApiMachine(RuleBasedStateMachine):
 
 TestSQLite = ApiMachine.TestCase
 TestSQLite.settings = settings(
-    max_examples=30, stateful_step_count=35, deadline=None
+    max_examples=30, stateful_step_count=35, deadline=None, derandomize=True
 )
 
 
@@ -222,6 +222,11 @@ def test_cli_roundtrip(data):
 def test_storage_defensive_validation(tmp_path):
     store = SQLiteStore(tmp_path / "jobs.sqlite")
     try:
+        for changes in ({}, {"unexpected": NOW}):
+            with pytest.raises(ValueError, match="Unknown fields"):
+                store.adjust("person", 1, changes)
+        with pytest.raises(ValueError, match="Required fields"):
+            store.add("person", {"time": NOW})
         with pytest.raises(ValueError, match="Invalid type: locale"):
             store.add("person", dict(time=NOW, locale=NOW, user_agent="test"))
         with pytest.raises(ValueError, match="Identifier cannot be changed"):
