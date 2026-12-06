@@ -1,63 +1,53 @@
-"""Call all eight API handlers and save an asynchronously built archive."""
+"""Submit three inputs over HTTP and verify archives received by WebSocket."""
 
+import argparse
+import asyncio
 import base64
 import bz2
 from pathlib import Path
-from time import monotonic, sleep
 
+from src.app import DEFAULT_PORT
 from src.client import ApiClient
 
-POLL_SECONDS = 0.1
-WAIT_SECONDS = 35
+SOURCES = ("text.txt", "bytes.csv", "data.json")
 
 
-def display(label, data):
-    """Print API records with binary payload lengths instead of Base64."""
-    rows = data if isinstance(data, list) else [data]
-    compact = [
-        {
-            key: f"{len(value)} Base64 characters"
-            if key in {"content", "output"}
-            else value
-            for key, value in row.items()
-        }
-        for row in rows
-    ]
-    print(label, compact)
+async def show_example(api, person, source):
+    """Compare restored bytes and save a verified Bzip2 archive."""
+    original = source.read_bytes()
+    result = await api.compress_file(person, source)
+    archive = base64.b64decode(result["output"], validate=True)
+    if bz2.decompress(archive) != original:
+        raise ValueError(f"{source.name}: restored bytes differ")
+    target = Path("results") / f"{source.name}.bz2"
+    target.write_bytes(archive)
+    print(
+        f"Query {result['query']} {result['state']} (WebSocket) | "
+        f"{source.name}: {len(original)} -> {len(archive)} bytes | "
+        f"round-trip OK | {target}"
+    )
+
+
+async def demonstrate(api):
+    """Use one client to submit three tasks concurrently."""
+    row = await asyncio.to_thread(
+        api.person_register, locale="ru-RU", user_agent="Python demo"
+    )
+    Path("results").mkdir(exist_ok=True)
+    await asyncio.gather(
+        *(
+            show_example(api, row["identifier"], Path("examples") / name)
+            for name in SOURCES
+        )
+    )
 
 
 def main():
-    """Submit a file, poll its status and verify restored contents."""
-    api = ApiClient()
-    person = api.person_register(locale="ru-RU", user_agent="demo")
-    person_id = person["identifier"]
-    display("person_browse:", api.person_browse(identifier=person_id))
-    display(
-        "person_adjust:",
-        api.person_adjust(person_id, user_agent="Python client"),
-    )
-    source = Path("examples/text.txt")
-    query = api.submit_file(person_id, source)
-    query_id = query["identifier"]
-    display("query_browse:", api.query_browse(person_id, identifier=query_id))
-    display("query_adjust:", api.query_adjust(query_id, time=query["time"]))
-    deadline = monotonic() + WAIT_SECONDS
-    while monotonic() < deadline:
-        result = api.result_browse(query_id)[0]
-        if result["state"] in {"done", "failed"}:
-            break
-        sleep(POLL_SECONDS)
-    else:
-        raise TimeoutError("Compression did not finish")
-    if result["state"] != "done":
-        raise RuntimeError(result["failure"])
-    archive = base64.b64decode(result["output"])
-    assert bz2.decompress(archive) == source.read_bytes()
-    Path("results").mkdir(exist_ok=True)
-    Path("results/demo.bz2").write_bytes(archive)
-    display("result_browse:", result)
-    display("report_browse:", api.report_browse())
-    print("Saved results/demo.bz2; decompression verified")
+    """Connect to the local web application."""
+    parser = argparse.ArgumentParser(description="Three Bzip2 examples")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    args = parser.parse_args()
+    asyncio.run(demonstrate(ApiClient(f"http://127.0.0.1:{args.port}")))
 
 
 if __name__ == "__main__":

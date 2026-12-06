@@ -1,6 +1,7 @@
 """Asynchronous Bzip2 jobs, XML HTTP handlers and Flask server."""
 
 import argparse
+import json
 import subprocess
 import sys
 from http import HTTPStatus
@@ -9,6 +10,7 @@ from time import time
 from xml.etree.ElementTree import ParseError
 
 from flask import Flask, Response, request
+from flask_sock import Sock
 
 from src.db import SCHEMAS, SQLiteStore
 from src.worker import journal
@@ -18,6 +20,7 @@ DEFAULT_PORT = 5006
 DEFAULT_INTERVAL = 1.0
 FILTER_VALUE_COUNT = 1
 MIN_INTERVAL = 0.0
+STATUS_INTERVAL = 0.1
 
 HEADERS = {"Accept": "text/xml", "Accept-Language": "ru-RU"}
 
@@ -42,6 +45,7 @@ def create_app(store, clock=time):
     register_people(app, store, clock)
     register_queries(app, store, clock)
     register_results(app, store, clock)
+    register_socket(app, store)
     return app
 
 
@@ -131,6 +135,24 @@ def register_results(app, store, clock):
     @app.get("/api/browse/report")
     def report_browse():
         return response("report", store.report(int(clock())))
+
+
+def register_socket(app, store):
+    """Send queued and terminal states over one WebSocket subscription."""
+    socket_api = Sock(app)
+
+    @socket_api.route("/ws/result/<int:query>")
+    def result_updates(socket, query):
+        if not store.browse("query", {"identifier": query}):
+            socket.send(json.dumps(dict(state="missing", failure="No query")))
+            return
+        result = store.latest_terminal(query)
+        if result is None:
+            socket.send(json.dumps(dict(state="queued", query=query)))
+        while result is None:
+            socket.receive(timeout=STATUS_INTERVAL)
+            result = store.latest_terminal(query)
+        socket.send(json.dumps(result))
 
 
 def adjust(store, entity):

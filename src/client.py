@@ -1,13 +1,17 @@
 """HTTP client with table_action method names and injectable transport."""
 
+import asyncio
 import base64
+import json
 from http import HTTPStatus
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from src.app import HEADERS
+from websockets.asyncio.client import connect
+
+from src.app import DEFAULT_PORT, HEADERS
 from src.xmlio import encode, unpack
 
 
@@ -21,10 +25,16 @@ def network(method, url, data, headers):
         return error.code, error.read()
 
 
+WAIT_SECONDS = 40
+SCHEMES = {"http": "ws", "https": "wss"}
+
+
 class ApiClient:
     """Use the same client in production and model-based tests."""
 
-    def __init__(self, url="http://127.0.0.1:5006", transport=network):
+    def __init__(
+        self, url=f"http://127.0.0.1:{DEFAULT_PORT}", transport=network
+    ):
         self.url = url.rstrip("/")
         self.transport = transport
         self.headers = {**HEADERS, "Content-Type": "text/xml"}
@@ -89,3 +99,27 @@ class ApiClient:
         """Read a local binary file and submit it as an XML-safe string."""
         content = base64.b64encode(Path(path).read_bytes()).decode("ascii")
         return self.query_register(person=person, content=content)
+
+    async def compress_file(self, person, path, *, timeout=WAIT_SECONDS):
+        """Submit a file and await its terminal result without blocking."""
+        async with asyncio.timeout(timeout):
+            query = await asyncio.to_thread(self.submit_file, person, path)
+            return await self.wait_result(query["identifier"])
+
+    async def wait_result(self, query):
+        """Listen for state changes and return the successful result."""
+        parts = urlsplit(self.url)
+        path = f"{parts.path}/ws/result/{query}"
+        address = parts._replace(scheme=SCHEMES[parts.scheme], path=path)
+        async with connect(
+            address.geturl(),
+            additional_headers=self.headers,
+            max_size=None,
+            proxy=None,
+        ) as socket:
+            result = json.loads(await socket.recv())
+            while result["state"] == "queued":
+                result = json.loads(await socket.recv())
+        if result["state"] != "done":
+            raise RuntimeError(result["failure"])
+        return result

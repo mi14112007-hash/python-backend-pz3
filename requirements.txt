@@ -3,3 +3,5 @@ hypothesis>=6.100,<7
 coverage>=7.5,<8
 pytest>=8,<10
 ruff>=0.9,<1
+Flask-Sock>=0.7,<1
+websockets>=15,<18

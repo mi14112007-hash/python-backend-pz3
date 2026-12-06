@@ -52,6 +52,7 @@ class SQLiteStore:
             "output TEXT NOT NULL, state TEXT NOT NULL, "
             'failure TEXT NOT NULL, "query" INTEGER NOT NULL '
             'REFERENCES "query"(identifier), duration INTEGER NOT NULL);'
+            'CREATE INDEX IF NOT EXISTS result_query ON result("query");'
         )
 
     def add(self, entity, values):
@@ -115,6 +116,17 @@ class SQLiteStore:
                 (checked,),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def latest_terminal(self, query):
+        """Read the final result even when a client subscribes late."""
+        with self.lock:
+            row = self.connection.execute(
+                'SELECT * FROM result WHERE "query" = ? '
+                "AND state IN ('done', 'failed') "
+                "ORDER BY identifier DESC LIMIT 1",
+                (query,),
+            ).fetchone()
+        return dict(row) if row is not None else None
 
     def report(self, now):
         """Reverse the right join for compatibility with older SQLite."""
