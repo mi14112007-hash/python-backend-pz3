@@ -24,7 +24,7 @@ def network(method, url, data, headers):
 class ApiClient:
     """Use the same client in production and model-based tests."""
 
-    def __init__(self, url="http://127.0.0.1:5005", transport=network):
+    def __init__(self, url="http://127.0.0.1:5006", transport=network):
         self.url = url.rstrip("/")
         self.transport = transport
         self.headers = {**HEADERS, "Content-Type": "text/xml"}
@@ -61,7 +61,7 @@ class ApiClient:
         )
 
     def query_register(self, **values):
-        """Create and schedule a query whose content is base64."""
+        """Persist a query whose content is Base64."""
         return self.call("POST", "/api/register/query", values, "query")
 
     def query_browse(self, person, **values):
@@ -69,7 +69,7 @@ class ApiClient:
         return self.call("GET", f"/api/browse/query/{person}", values)
 
     def query_adjust(self, identifier, **changes):
-        """Edit query metadata without rerunning a submitted task."""
+        """Edit query fields without rerunning a completed task."""
         return self.call(
             "POST",
             "/api/adjust/query",

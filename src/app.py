@@ -1,85 +1,23 @@
 """Asynchronous Bzip2 jobs, XML HTTP handlers and Flask server."""
 
 import argparse
-import atexit
-import base64
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from time import monotonic, time
+from math import isfinite
+from time import time
 from xml.etree.ElementTree import ParseError
 
 from flask import Flask, Response, request
 
-from src.db import SCHEMAS, MemoryStore, SQLiteStore
+from src.db import SCHEMAS, SQLiteStore
+from src.worker import journal
 from src.xmlio import decode, encode
 
-CLI_PATH = Path(__file__).with_name("compress.py")
-TIMEOUT_SECONDS = 30
-MILLISECONDS = 1000
+DEFAULT_PORT = 5006
+DEFAULT_INTERVAL = 1.0
 FILTER_VALUE_COUNT = 1
-
-
-class JobQueue:
-    """Run one compression at a time without blocking HTTP responses."""
-
-    def __init__(self, store, fake=False):
-        self.store = store
-        self.fake = fake
-        self.executor = ThreadPoolExecutor(max_workers=1)
-
-    def submit(self, query):
-        """Persist a queued result before scheduling a task snapshot."""
-        result = self.store.add(
-            "result",
-            dict(
-                time=int(time()),
-                output="",
-                state="queued",
-                failure="",
-                query=query["identifier"],
-                duration=0,
-            ),
-        )
-        self.executor.submit(self._run, query, result["identifier"])
-        return result
-
-    def _run(self, query, identifier):
-        started = monotonic()
-        self.store.adjust("result", identifier, {"state": "running"})
-        try:
-            output = "" if self.fake else self._compress(query["content"])
-            changes = dict(state="done", output=output, failure="")
-        except (OSError, subprocess.SubprocessError, ValueError) as error:
-            changes = dict(state="failed", output="", failure=str(error))
-        changes["duration"] = int((monotonic() - started) * MILLISECONDS)
-        changes["time"] = int(time())
-        self.store.adjust("result", identifier, changes)
-
-    def _compress(self, content):
-        with TemporaryDirectory() as folder:
-            source = Path(folder) / "input"
-            source.write_bytes(base64.b64decode(content, validate=True))
-            process = subprocess.run(
-                [sys.executable, str(CLI_PATH), str(source)],
-                capture_output=True,
-                timeout=TIMEOUT_SECONDS,
-                check=True,
-            )
-            return base64.b64encode(process.stdout).decode("ascii")
-
-    def drain(self):
-        """Wait for all already submitted tasks, keeping the queue open."""
-        self.executor.submit(lambda: None).result()
-
-    def close(self):
-        """Finish pending tasks before closing the data layer."""
-        self.executor.shutdown(wait=True)
-        self.store.close()
-
+MIN_INTERVAL = 0.0
 
 HEADERS = {"Accept": "text/xml", "Accept-Language": "ru-RU"}
 
@@ -93,18 +31,16 @@ def response(tag, data, status=200):
     )
 
 
-def create_app(store=None, fake=False, clock=time):
-    """Assemble routes with either memory or SQLite persistence."""
+def create_app(store, clock=time):
+    """Assemble XML endpoints around the SQLite data layer."""
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
-    store = store if store is not None else MemoryStore()
-    jobs = JobQueue(store, fake)
-    app.extensions.update(store=store, jobs=jobs)
+    app.extensions["store"] = store
     app.before_request(check_headers)
     app.register_error_handler(ValueError, application_error)
     app.register_error_handler(ParseError, application_error)
     register_people(app, store, clock)
-    register_queries(app, store, jobs, clock)
+    register_queries(app, store, clock)
     register_results(app, store, clock)
     return app
 
@@ -159,7 +95,7 @@ def register_people(app, store, clock):
         return adjust(store, "person")
 
 
-def register_queries(app, store, jobs, clock):
+def register_queries(app, store, clock):
     """Register creation, lookup and modification of queries."""
 
     @app.post("/api/register/query")
@@ -167,7 +103,7 @@ def register_queries(app, store, jobs, clock):
         values = decode(request.data, "query")
         values.setdefault("time", int(clock()))
         query = store.add("query", values)
-        jobs.submit(query)
+        journal("queued", query["identifier"])
         return response("query", query)
 
     @app.get("/api/browse/query/<int:person>")
@@ -206,20 +142,42 @@ def adjust(store, entity):
     return response(entity, store.adjust(entity, identifier, values))
 
 
+def positive_interval(value):
+    """Parse a finite, positive worker interval in seconds."""
+    interval = float(value)
+    if not isfinite(interval) or interval <= MIN_INTERVAL:
+        raise argparse.ArgumentTypeError("Expected a finite positive interval")
+    return interval
+
+
 def main():
-    """Start a local server with an explicitly selected persistence mode."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--backend", choices=["memory", "sqlite"], default="sqlite"
-    )
+    """Start the HTTP server and supervise a separate worker process."""
+    parser = argparse.ArgumentParser(description="Bzip2 HTTP API")
     parser.add_argument("--database", default="data.sqlite")
-    parser.add_argument("--port", type=int, default=5005)
-    parser.add_argument("--fake", action="store_true")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--interval",
+        type=positive_interval,
+        default=DEFAULT_INTERVAL,
+        metavar="N",
+    )
     args = parser.parse_args()
-    store = SQLiteStore(args.database) if args.backend == "sqlite" else None
-    app = create_app(store, args.fake)
-    atexit.register(app.extensions["jobs"].close)
-    app.run(host="127.0.0.1", port=args.port, use_reloader=False)
+    store = SQLiteStore(args.database)
+    try:
+        serve(create_app(store), args)
+    finally:
+        store.close()
+
+
+def serve(app, args):
+    """Reap the worker on normal shutdown and on server startup failures."""
+    with subprocess.Popen(
+        [sys.executable, "-m", "src.worker", args.database, str(args.interval)]
+    ) as worker:
+        try:
+            app.run(host="127.0.0.1", port=args.port, use_reloader=False)
+        finally:
+            worker.terminate()
 
 
 if __name__ == "__main__":
