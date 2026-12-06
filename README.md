@@ -22,17 +22,18 @@ make server
 | Параметр | Назначение | По умолчанию |
 | --- | --- | --- |
 | `--port PORT` | Порт HTTP и WebSocket | `5006` |
-| `--database PATH` | Путь к файлу SQLite | `data.sqlite` |
+| `--database PATH` | Путь к общему файлу SQLite | `data.sqlite` |
 | `--interval N` | Пауза при пустой очереди, в секундах | `1` |
 
 ```sh
 make server ARGS='--port 5007 --database demo.sqlite --interval 0.5'
 ```
 
-`POST /api/register/query` сохраняет задачу и возвращает её идентификатор.
-Рабочий процесс ищет задачи без завершённого результата, отдаёт приоритет
-записям новее метки `checked` и пишет в stdout состояния `queued`,
-`running`, `done` и `failed`. Максимальный размер HTTP-тела составляет
+`POST /api/register/query` сохраняет задачу, пишет `queued` в stdout
+и возвращает её идентификатор. Рабочий процесс ищет задачи без
+завершённого результата и отдаёт приоритет записям новее метки
+`checked`. Он пишет в stdout состояния `running`, `done` и `failed`.
+Максимальный размер HTTP-тела составляет
 8 МиБ вместе с XML и Base64. Тайм-аут запуска CLI составляет 30 секунд.
 
 ## API

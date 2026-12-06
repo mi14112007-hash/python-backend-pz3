@@ -179,10 +179,19 @@ def positive_interval(value):
     return interval
 
 
+def database_path(value):
+    """Require a database file shared by both processes."""
+    if value in ("", ":memory:"):
+        raise argparse.ArgumentTypeError("Expected a SQLite database file")
+    return value
+
+
 def main():
     """Start the HTTP server and supervise a separate worker process."""
     parser = argparse.ArgumentParser(description="Bzip2 HTTP API")
-    parser.add_argument("--database", default="data.sqlite")
+    parser.add_argument(
+        "--database", type=database_path, default="data.sqlite"
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument(
         "--interval",

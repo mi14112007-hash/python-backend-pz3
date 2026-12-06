@@ -14,6 +14,8 @@ from src.client import ApiClient
 from src.db import SQLiteStore
 
 TEST_TIMEOUT = 5
+EXPECTED_QUEUE_SIZE = 1
+OUTSIDE_SQLITE_RANGE = 1 << 63
 
 
 @pytest.fixture
@@ -60,7 +62,7 @@ def test_async_client(live, tmp_path, monkeypatch):
         store = SQLiteStore(database)
         try:
             queries = store.browse("query", {})
-            assert len(queries) == 1
+            assert len(queries) == EXPECTED_QUEUE_SIZE
             query = queries[0]["identifier"]
             assert not task.done()
             assert api.result_browse(query) == []
@@ -127,3 +129,14 @@ def test_query_update_foreign_key(live):
     with pytest.raises(ValueError, match="Related record does not exist"):
         api.query_adjust(query["identifier"], person=person + 1)
     assert api.query_browse(person) == [query]
+
+
+@pytest.mark.parametrize(
+    "time", [OUTSIDE_SQLITE_RANGE, -OUTSIDE_SQLITE_RANGE - 1]
+)
+def test_time_outside_sqlite_range(live, time):
+    api, _ = live
+    person = register(api)["identifier"]
+    with pytest.raises(ValueError, match="SQLite integer out of range: time"):
+        api.query_register(person=person, content="", time=time)
+    assert api.query_browse(person) == []

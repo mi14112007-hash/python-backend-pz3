@@ -73,7 +73,7 @@ def run_server_check(tmp_path):
         finally:
             server.send_signal(signal.SIGINT)
             server.wait(timeout=PROCESS_TIMEOUT)
-    assert server.returncode == 0
+    assert server.returncode == os.EX_OK
     return log_path.read_text(encoding="utf-8")
 
 
@@ -82,13 +82,12 @@ def test_three_files_through_distinct_processes(tmp_path):
     events = re.findall(r"pid=(\d+) query=(\d+) state=(\w+)", journal)
     assert len(events) == len(SOURCES) * STATES_PER_QUERY
     assert len({pid for pid, _, _ in events}) == DISTINCT_PROCESSES
-    for _, query, state in events:
-        if state == "queued":
-            assert [s for _, q, s in events if q == query] == [
-                "queued",
-                "running",
-                "done",
-            ]
+    for query in {identifier for _, identifier, _ in events}:
+        states = [
+            state for _, identifier, state in events if identifier == query
+        ]
+        states.remove("queued")
+        assert states == ["running", "done"]
 
 
 @pytest.mark.parametrize("interval", ["0", "nan"])
@@ -101,3 +100,15 @@ def test_invalid_interval(interval):
     )
     assert result.returncode
     assert "Expected a finite positive interval" in result.stderr
+
+
+@pytest.mark.parametrize("database", ["", ":memory:"])
+def test_database_must_be_a_file(database):
+    result = subprocess.run(
+        [sys.executable, "-m", "src.app", "--database", database],
+        capture_output=True,
+        text=True,
+        timeout=PROCESS_TIMEOUT,
+    )
+    assert result.returncode
+    assert "Expected a SQLite database file" in result.stderr

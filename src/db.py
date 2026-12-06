@@ -17,6 +17,8 @@ SCHEMAS = {
     ),
 }
 WINDOW_SECONDS = 9 * 60
+SQLITE_INT_MIN = -(1 << 63)
+SQLITE_INT_MAX = (1 << 63) - 1
 
 
 def validate(entity, values, partial=False):
@@ -27,8 +29,15 @@ def validate(entity, values, partial=False):
     if not partial and set(values) != set(schema):
         raise ValueError("Required fields are missing")
     for name, value in values.items():
-        if type(value) is not schema[name]:
-            raise ValueError(f"Invalid type: {name}")
+        validate_value(name, value, schema[name])
+
+
+def validate_value(name, value, kind):
+    """Reject values that SQLite cannot store."""
+    if type(value) is not kind:
+        raise ValueError(f"Invalid type: {name}")
+    if kind is int and not SQLITE_INT_MIN <= value <= SQLITE_INT_MAX:
+        raise ValueError(f"SQLite integer out of range: {name}")
 
 
 class SQLiteStore:
