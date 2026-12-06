@@ -26,6 +26,7 @@ def network(method, url, data, headers):
 
 
 WAIT_SECONDS = 40
+SOCKET_CLOSE_TIMEOUT = 1.0
 SCHEMES = {"http": "ws", "https": "wss"}
 
 
@@ -115,6 +116,7 @@ class ApiClient:
             address.geturl(),
             additional_headers=self.headers,
             max_size=None,
+            close_timeout=SOCKET_CLOSE_TIMEOUT,
             proxy=None,
         ) as socket:
             result = json.loads(await socket.recv())

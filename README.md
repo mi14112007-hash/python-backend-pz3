@@ -1,274 +1,180 @@
 # Асинхронное сжатие файлов Bzip2
 
-Практическое задание №2, вариант 5. Тема курсовой работы:
+Практическая работа № 3, вариант 5. Тема курсовой работы —
 «Веб-приложение с HTTP API для асинхронного сжатия файлов по алгоритму
 Барроуза — Уилера (Bzip2)».
 
-Репозиторий: https://github.com/mi14112007-hash/python-backend-pz2
+[Репозиторий на GitHub](https://github.com/mi14112007-hash/python-backend-pz3)
 
-Работа состоит из трёх этапов: CLI для сжатия файла, HTTP API на Flask
-с хранением в памяти, затем постоянное хранение в SQLite через SQL-запросы.
-Bzip2 реализован стандартным модулем `bz2`. Он включает преобразование
-Барроуза — Уилера; само по себе преобразование BWT не является полным Bzip2.
+## Запуск и демонстрация на защите
 
-## Структура
-
-```text
-examples/           четыре входных файла для CLI
-src/compress.py     утилита Bzip2 и проверка четырёх примеров
-src/app.py          восемь XML-обработчиков, очередь и запуск сервера
-src/db.py           схема, MemoryStore и SQLiteStore
-src/xmlio.py        сериализация и разбор XML
-src/client.py       HTTP-клиент ApiClient
-src/demo.py         демонстрация всех обработчиков через клиента
-src/__init__.py     пакет Python
-tests/test_api.py  MBT и генеративные проверки CLI и асинхронности
-Makefile            установка, запуск, примеры, тесты и стиль
-requirements.txt    зависимости
-setup.cfg           настройки pytest и покрытия ветвей
-.gitignore          исключение окружения и результатов запуска
-```
-
-## Установка и запуск
-
-Нужен Python 3.10 или новее. Все команды выполняются в корне проекта.
+Открой папку `bzip-service-pz3` в VS Code. В готовом комплекте на этом Mac
+виртуальное окружение уже установлено. Для чистого клона нужны Python 3.11+
+с модулем `bz2` и Make. Установка выполняется однократно из корня проекта.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m src.app
+make install
 ```
 
-В подготовленной папке на этом Mac окружение `.venv` уже установлено:
-достаточно выполнить `source .venv/bin/activate`.
-В Windows активация: `.venv\Scripts\activate`.
-Альтернативные команды: `make install`, `make server`.
-
-По умолчанию сервер слушает `127.0.0.1:5005` и хранит записи в `data.sqlite`.
-
-| Параметр | Назначение |
-| --- | --- |
-| `--backend memory` | Этап 2: хранение в памяти |
-| `--backend sqlite` | Этап 3: SQLite, режим по умолчанию |
-| `--database PATH` | Файл SQLite, родительская папка должна существовать |
-| `--port N` | Порт, по умолчанию 5005 |
-| `--fake` | Выполнение задач без subprocess и сжатия |
+**Первый терминал** запускает HTTP API и отдельный рабочий процесс.
 
 ```sh
-python -m src.app --backend memory --fake
-python -m src.app --backend sqlite --database data.sqlite
+source .venv/bin/activate
+make server ARGS='--interval 2'
 ```
 
-При `--fake` результат имеет состояние `done` и пустой `output`.
-Для демонстрации распаковки нужен обычный режим без `--fake`.
-Через Makefile параметры передаются как `make server ARGS='--backend memory'`.
-
-## Этап 1. CLI
-
-Утилита принимает путь входного файла и пишет бинарный архив в stdout.
-Диагностика идёт в stderr; ошибка чтения даёт ненулевой код завершения.
-Файл читается блоками по 64 КиБ.
+**Второй терминал** отправляет три файла, получает архивы и запускает проверки.
 
 ```sh
-python -m src.compress examples/text.txt > /tmp/text.txt.bz2
-bzip2 -dc /tmp/text.txt.bz2
-make examples
+source .venv/bin/activate
+make demo
+make test
+make lint
+open htmlcov/index.html
 ```
 
-`make examples` запускает CLI на четырёх файлах, сохраняет архивы в
-`results/` и проверяет точное совпадение распакованных байтов с исходными.
-Без Makefile: `python -c 'from src.compress import examples; examples()'`.
+В первом терминале покажи `queued`, `running` и `done` для каждого
+идентификатора. Поле `pid` позволяет увидеть, в каком процессе произошла
+запись. Во втором терминале три строки `round-trip OK` подтверждают
+побайтовое совпадение после распаковки.
 
-| Файл | До, байт | После, байт |
+| Пример | Исходный размер, байт | Bzip2, байт |
 | --- | ---: | ---: |
-| bytes.csv | 914 | 314 |
-| data.json | 39 | 77 |
-| empty.txt | 0 | 14 |
-| text.txt | 1620 | 116 |
+| `text.txt` | 1620 | 116 |
+| `bytes.csv` | 914 | 314 |
+| `data.json` | 39 | 77 |
 
-Небольшие файлы могут увеличиваться из-за служебных данных формата.
+Архивы сохраняются в `results/`. Маленький JSON увеличивается из-за
+служебных данных Bzip2. Остановка сервера и его рабочего процесса —
+`Control+C` в первом терминале.
 
-## Этап 2. HTTP API
+### Настройки и команды
 
-| Таблица | Поля |
+| Команда или параметр | Назначение |
 | --- | --- |
-| Person | identifier: int, time: int, locale: str, user_agent: str |
-| Query | identifier: int, time: int, content: str, person: int |
-| Result | identifier: int, time: int, output: str, state: str, failure: str, query: int, duration: int |
+| `make install` | Установить зависимости из `requirements.txt` |
+| `make server` | Запустить `python -m src.app` |
+| `--interval N` | Период ожидания при пустой очереди, в секундах. По умолчанию 1 |
+| `--database PATH` | SQLite-файл. По умолчанию `data.sqlite` |
+| `--port PORT` | Порт на `127.0.0.1`. По умолчанию 5006 |
+| `make demo ARGS='--port 5006'` | Запустить асинхронный клиент на трёх примерах |
+| `make examples` | Показать CLI отдельно на четырёх исходных файлах |
+| `make test` | Запустить pytest, показать покрытие и построить HTML-отчёт |
+| `make lint` | Проверить PEP 8, именование, сложность и числовые сравнения |
 
-Сервер назначает `identifier`; изменять его нельзя. `Query.person`
-ссылается на Person, `Result.query` на Query. При создании можно опустить
-`time`: сервер подставит целое Unix-время в секундах. `duration` задаётся
-в миллисекундах. При изменении передают identifier и изменяемые поля.
-Поиск сопоставляет все переданные поля по точному равенству; пустой фильтр
-возвращает все записи выбранного родителя.
-
-`content` содержит Base64 исходных байтов, `output` — Base64 Bzip2-архива.
-Это позволяет передавать произвольные файлы через XML.
-
-Для всех запросов обязательны `Accept: text/xml` и
-`Accept-Language: ru-RU`, проверяемые именно в этом порядке. Отсутствие или
-неверное значение даёт HTTP 406. При корректных заголовках обработчики
-возвращают HTTP 200 и XML, включая ошибки данных
-`<error><message>...</message></error>`.
-Для XML-тела клиент также устанавливает `Content-Type: text/xml`.
-
-| Метод | Маршрут | Параметры | Метод клиента |
-| --- | --- | --- | --- |
-| POST | `/api/register/person` | XML | person_register |
-| GET | `/api/browse/person` | Строка запроса | person_browse |
-| POST | `/api/adjust/person` | XML | person_adjust |
-| POST | `/api/register/query` | XML | query_register |
-| GET | `/api/browse/query/:person` | Путь, строка запроса | query_browse |
-| POST | `/api/adjust/query` | XML | query_adjust |
-| GET | `/api/browse/result/:query` | Путь, строка запроса | result_browse |
-| GET | `/api/browse/report` | Нет | report_browse |
-
-Родитель из пути имеет приоритет над одноимённым фильтром.
-Одиночные записи имеют корень `<person>` или `<query>`, списки —
-`<people>`, `<queries>`, `<results>` и `<report>` с элементами `<item>`.
-Специальные символы экранируются.
-
-Регистрация Query сохраняет Result со статусом `queued` и возвращает
-Query, не дожидаясь окончания сжатия. Один фоновый исполнитель меняет
-состояние на `running`, запускает CLI через `subprocess.run`, затем
-сохраняет `done` и архив или `failed` и текст ошибки в `failure`.
-Клиент опрашивает `result_browse`. Тайм-аут CLI — 30 секунд,
-максимальный размер HTTP-тела — 8 МиБ, включая Base64 и XML.
-Изменение Query не запускает сжатие заново: задача использует снимок
-запроса при регистрации. Для нового сжатия создают новую Query.
-Очередь работает в одном процессе; после аварийного перезапуска
-незавершённые задачи автоматически не возобновляются.
-
-Класс `ApiClient` использует urllib. Метод `call` сериализует запрос,
-методы таблица_действие соответствуют таблице маршрутов, `submit_file`
-читает локальный файл и кодирует его в Base64. При HTTP-ошибке или
-XML-ошибке клиент поднимает `ValueError`.
+Параметры сервера передаются через `ARGS`. Если поменять порт,
+передай тот же порт в `make demo`. Например, команды запуска на порту 5007:
 
 ```sh
-curl -X POST http://127.0.0.1:5005/api/register/person \
+make server ARGS='--port 5007 --database demo.sqlite --interval 0.5'
+make demo ARGS='--port 5007'
+```
+
+Сервер рассчитан на один рабочий процесс на SQLite-файл. Один экземпляр
+приложения запускает этот процесс автоматически. Максимальный размер
+HTTP-тела — 8 МиБ вместе с XML и Base64. Тайм-аут одной команды Bzip2 —
+30 секунд. Метод клиента `compress_file` по умолчанию ждёт до 40 секунд.
+
+## Этап 1. SQLite и отдельный процесс
+
+Открой `src/app.py`, затем `src/worker.py`, `src/db.py` и `src/compress.py`.
+В обработчике `query_register` POST сохраняет `Query` и возвращает её
+идентификатор. Рабочий процесс читает ещё не завершённые `Query` и
+последовательно выполняет каждую. Он записывает входные байты во временный
+файл и запускает CLI через `subprocess.run`. CLI читает файл блоками по
+64 КиБ, сжимает через стандартный модуль `bz2` и пишет Bzip2 в stdout.
+Рабочий процесс берёт этот вывод из `process.stdout` и создаёт `Result`.
+Ошибки также сохраняются как результат с состоянием `failed`. Все этапы
+задачи видны в stdout приложения.
+
+Рабочий процесс обновляет метку `checked` временем начала обработанной
+выборки. Записи с `time > checked` получают приоритет. Дополнительно
+проверяется наличие конечного результата, поэтому задача с той же секундой
+или с более ранним пользовательским `time` тоже будет обработана.
+Пустая выборка приостанавливает рабочий процесс на `N` секунд.
+
+### Совместимость с HTTP API ПЗ 2
+
+Сохранены восемь маршрутов и XML. Передавай заголовки `Accept: text/xml`
+и `Accept-Language: ru-RU`, а для POST также `Content-Type: text/xml`.
+HTTP 406 означает, что обязательный заголовок отсутствует или не совпадает.
+Ошибка данных возвращается в XML `<error><message>…</message></error>`.
+`Query.content` и `Result.output` кодируют байты через Base64.
+
+| Метод | Маршрут | Действие |
+| --- | --- | --- |
+| POST | `/api/register/person` | Создать Person из XML |
+| GET | `/api/browse/person` | Список Person, фильтры в строке запроса |
+| POST | `/api/adjust/person` | Изменить поля Person по `identifier` |
+| POST | `/api/register/query` | Создать Query с полями `person` и `content`, `time` по желанию |
+| GET | `/api/browse/query/<person>` | Список задач указанного пользователя |
+| POST | `/api/adjust/query` | Изменить поля Query по `identifier` |
+| GET | `/api/browse/result/<query>` | Получить записи Result указанной задачи |
+| GET | `/api/browse/report` | Получить уникальные пары locale/content за последние 9 минут |
+
+Поля соответствуют ER-диаграмме. Person содержит `identifier`, `time`,
+`locale`, `user_agent`. Query содержит `identifier`, `time`, `content`
+и ссылку `person`. Result содержит `identifier`, `time`, `output`,
+`state`, `failure`, ссылку `query` и `duration` в миллисекундах.
+`time` задаётся в секундах Unix. `identifier` присваивает SQLite.
+Завершённый результат виден по GET. Для повторного сжатия создаётся новая
+Query. Изменения, внесённые до того, как процесс прочитает задачу,
+учитываются при выполнении.
+
+```sh
+curl -X POST http://127.0.0.1:5006/api/register/person \
   -H 'Accept: text/xml' -H 'Accept-Language: ru-RU' \
   -H 'Content-Type: text/xml' \
   -d '<person><locale>ru-RU</locale><user_agent>curl</user_agent></person>'
 ```
 
-## Этап 3. SQLite
+## Этап 2. Асинхронный клиент
 
-В `src/db.py` классы MemoryStore и SQLiteStore имеют общий интерфейс:
-`add`, `browse`, `adjust`, `report`, `close`. Функция `validate` проверяет
-набор полей и точные типы. SQLiteStore использует строки SQL и связанные
-параметры `?`, без ORM. Внешние ключи включены через
-`PRAGMA foreign_keys = ON`, изменения выполняются в транзакциях.
-Блокировка защищает операции HTTP и фонового исполнителя.
+Открой `src/client.py` и обработчик `result_updates` в `src/app.py`.
+`await api.compress_file(person, path)` отправляет XML-запрос в отдельном
+потоке через `asyncio.to_thread` и подписывается на
+`ws://127.0.0.1:5006/ws/result/<query>`. Сервер передаёт JSON-сообщение
+`queued` ожидающей задаче и затем присылает сохранённый результат
+`done` или `failed`. Позднее подключение сразу получает конечный
+результат. При `failed` клиент поднимает `RuntimeError` с текстом
+из поля `failure`.
 
-Отчёт по формуле (5) возвращает уникальные пары locale/content для Query
-с `time > now - 540`; точная нижняя граница исключается. Правое соединение
-Person с отобранными Query записано как равносильное левое соединение:
+```python
+import asyncio
+from src.client import ApiClient
 
-```sql
-SELECT DISTINCT p.locale, q.content
-FROM "query" AS q
-LEFT JOIN person AS p ON p.identifier = q.person
-WHERE q.time > ?
-ORDER BY p.locale, q.content;
+api = ApiClient()
+person = api.person_register(locale="ru-RU", user_agent="example")
+result = asyncio.run(api.compress_file(person["identifier"], "examples/text.txt"))
+print(result["state"], result["duration"])
 ```
 
-## Демонстрация на защите
+`src/demo.py` вызывает этот метод для трёх файлов, распаковывает каждый
+архив и сравнивает байты с оригиналом.
 
-Открыть папку проекта в VS Code и два терминала.
+## Этап 3. Тесты и отчёт
 
-Первый терминал:
+Открой `tests/test_integration.py` и покажи `test_async_client`.
+Тест через настоящий HTTP регистрирует задачу, проверяет отсутствие
+результата во время ожидания и вызывает рабочий цикл с отдельным
+SQLite-соединением. Используется тот же асинхронный метод клиента, что и
+в демонстрации. Проверяются ранняя и поздняя подписки, ошибка сжатия,
+целостность данных и чтение результата после повторного открытия SQLite.
+`tests/test_programs.py` запускает сервер и рабочий процесс, проверяет
+разные PID, события журнала и распаковку всех трёх архивов.
 
-```sh
-source .venv/bin/activate
-python -m src.app
-```
+В `tests/test_api.py` сохранена независимая модель Hypothesis на словарях.
+Она сверяет ответы XML API с ожидаемыми таблицами и отчётом по восьми
+маршрутам. Hypothesis сокращает воспроизводящий сценарий при ошибке.
+Тесты запускают собственные экземпляры сервера и свои базы.
 
-Второй терминал:
+`coverage` измеряет ветви и строки всех модулей `src`, включая
+дочерние процессы. На контрольном запуске прошли 14 тестов. Покрыты
+418 операторов и 86 переходов ветвей (100%). `make test` проверяет
+этот порог и строит `htmlcov/index.html`. Отчёты, архивы, БД и окружение
+хранятся локально.
 
-```sh
-source .venv/bin/activate
-python -m src.demo
-make examples
-make test
-make lint
-```
-
-Демонстрация вызывает все восемь маршрутов, создаёт Person, показывает
-поиск и изменение, отправляет файл, опрашивает Result и проверяет
-распаковку. Архив сохраняется в `results/demo.bz2`.
-Отчёт coverage находится в `htmlcov/index.html`; его можно открыть
-в браузере. Остановка сервера — Control+C в первом терминале.
-Графический интерфейс не предусмотрен: демонстрируется HTTP API.
-
-## Тестирование и результаты
-
-Все пять тестов генерируют случаи через Hypothesis. Две
-RuleBasedStateMachine вызывают API через ApiClient и сравнивают ответы
-с независимой моделью на словарях. Проверяются оба хранилища, создание,
-поиск, изменение, внешние ключи, XML, заголовки и граница девяти минут.
-Flask test client заменяет только сетевой транспорт.
-Дополнительные генеративные проверки запускают реальный CLI, проверяют
-распаковку, сохранение SQLite и возврат HTTP-ответа до завершения сжатия.
-
-```sh
-python -m coverage run -m pytest -q
-python -m coverage report -m
-python -m coverage html
-```
-
-Раздельное измерение MBT для каждого этапа:
-
-```sh
-python -m coverage run --data-file=.coverage-memory -m pytest -q tests/test_api.py::TestMemory
-python -m coverage report --data-file=.coverage-memory -m
-python -m coverage run --data-file=.coverage-sqlite -m pytest -q tests/test_api.py::TestSQLite
-python -m coverage report --data-file=.coverage-sqlite -m
-```
-
-Проверено 6 ноября 2026 года: Python 3.14.4, Flask 3.1.3.
-После объединения модулей: `5 passed`; Ruff и форматирование прошли.
-
-```text
-Name              Stmts   Miss Branch BrPart  Cover   Missing
--------------------------------------------------------------
-src/__init__.py       0      0      0      0   100%
-src/app.py          133     11     14      1    92%   211-222, 226
-src/client.py        49      8      6      0    85%   16-21, 90-91
-src/compress.py      31     16      6      1    49%   23-29, 34-45, 49
-src/db.py           101      3     28      3    95%   32, 78, 165
-src/xmlio.py         38      1     22      1    97%   18
--------------------------------------------------------------
-TOTAL               352     39     76      6    89%
-```
-
-В отдельных MBT-прогонах памяти и SQLite все восемь обработчиков
-имеют 100% покрытия строк и ветвей. Проверены диапазоны функций
-`person_register`, `person_browse`, `person_adjust`, `query_register`,
-`query_browse`, `query_adjust`, `result_browse`, `report_browse`
-в JSON-отчётах coverage: отсутствующих строк и ветвей в них нет.
-Общее покрытие `app.py` включает также очередь и запуск сервера,
-а `compress.py` — CLI и демонстрацию четырёх файлов. Поэтому процент
-всего модуля отличается от покрытия HTTP-обработчиков.
-CLI в дочернем процессе не добавляет покрытие к родительскому процессу.
-
-## Источники
-
-- Сборник задания №2, ИКБО-70-24: страницы 4–5 и 20–22, вариант 5.
-- https://docs.python.org/3/library/bz2.html
-- https://flask.palletsprojects.com/en/stable/testing/
-- https://github.com/vosilan/python-backend-pz2 — ориентир по структуре.
-  У примера вариант 19 и LZMA2; здесь вариант 5, Bzip2 и собственный код.
-
-Текущее оформление проверено по перечню нарушений: Makefile выполняет
-требование скрипта запуска; в Git нет архивов, бинарных файлов, окружения
-и результатов запуска. Максимумы для Python-кода: 323 строки в файле,
-33 строки в функции, 5 аргументов, 79 символов в строке. Комментариев
-вне docstring и числовых констант в операндах сравнений нет.
-Проверки Ruff включают PEP8, именование и сложность не выше 10.
-
-10 ноября 2026 года исправлены замечания П2 и П3: проверка таблиц
-и отчёта разделена на два инварианта со сложностью 8 и 4 по Radon.
-Максимальная сложность функций и методов проекта по Radon — 9.
-Псевдоним `ET` удалён; проверки именования и форматирования прошли.
+Требования к работе — сборник практических работ № 3, ИКБО-70-24,
+страницы 4–5 и 18–20. В разделе варианта 5 используется рисунок 10.

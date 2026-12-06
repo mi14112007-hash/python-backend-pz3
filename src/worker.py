@@ -2,6 +2,7 @@
 
 import base64
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -76,5 +77,17 @@ def run(database, interval):
         store.close()
 
 
-if __name__ == "__main__":
+def stop(_number, _frame):
+    """Stop the worker and let its database cleanup complete."""
+    raise SystemExit
+
+
+def main():
+    """Read arguments passed by the server and handle shutdown signals."""
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     run(sys.argv[1], float(sys.argv[2]))
+
+
+if __name__ == "__main__":
+    main()

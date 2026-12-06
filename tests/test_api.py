@@ -1,4 +1,4 @@
-"""Hypothesis model tests, CLI, asynchronous execution and persistence."""
+"""Keep the independent Hypothesis model of the eight XML endpoints."""
 
 import base64
 import bz2
@@ -8,8 +8,6 @@ import sys
 from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
-from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import pytest
@@ -20,11 +18,10 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from src.app import create_app
 from src.client import ApiClient
 from src.compress import compress_file
-from src.db import MemoryStore, SQLiteStore
+from src.db import SQLiteStore
 
 NOW = 2000000
 MISSING_IDENTIFIER = 999999
-MIN_DURATION_MS = 0
 REPORT_WINDOW_SECONDS = 9 * 60
 TEXT = st.sampled_from(["ru-RU", "en-US", '<&> quotes "', ""])
 
@@ -32,17 +29,11 @@ TEXT = st.sampled_from(["ru-RU", "en-US", '<&> quotes "', ""])
 class ApiMachine(RuleBasedStateMachine):
     """Compare the HTTP state against a separately maintained oracle."""
 
-    backend = "memory"
-
     def __init__(self):
         super().__init__()
         self.folder = TemporaryDirectory()
-        store = (
-            MemoryStore()
-            if self.backend == "memory"
-            else SQLiteStore(self.folder.name + "/data.sqlite")
-        )
-        self.app = create_app(store, fake=True, clock=lambda: NOW)
+        self.store = SQLiteStore(Path(self.folder.name) / "data.sqlite")
+        self.app = create_app(self.store, clock=lambda: NOW)
         self.http = self.app.test_client()
         self.api = ApiClient(transport=self.transport)
         self.people = {}
@@ -96,12 +87,7 @@ class ApiMachine(RuleBasedStateMachine):
         )
         assert record == expected
         self.queries[record["identifier"]] = expected
-        self.app.extensions["jobs"].drain()
-        result = self.api.result_browse(record["identifier"])[0]
-        assert result["state"] == "done"
-        assert result["output"] == result["failure"] == ""
-        assert result["query"] == record["identifier"]
-        assert result["duration"] >= MIN_DURATION_MS
+        assert self.api.result_browse(record["identifier"]) == []
 
     @rule(index=st.integers(0, 100), offset=st.integers(-600, 5))
     def adjust_query(self, index, offset):
@@ -200,28 +186,14 @@ class ApiMachine(RuleBasedStateMachine):
         ]
 
     def teardown(self):
-        self.app.extensions["jobs"].close()
+        self.store.close()
         self.folder.cleanup()
 
 
-class SQLiteMachine(ApiMachine):
-    """Run the identical model against a persistent SQL data layer."""
-
-    backend = "sqlite"
-
-
-TestMemory = ApiMachine.TestCase
-
-
-TestSQLite = SQLiteMachine.TestCase
-
-
-TestMemory.settings = settings(
+TestSQLite = ApiMachine.TestCase
+TestSQLite.settings = settings(
     max_examples=30, stateful_step_count=35, deadline=None
 )
-
-
-TestSQLite.settings = TestMemory.settings
 
 
 @given(st.binary(max_size=10000))
@@ -247,77 +219,19 @@ def test_cli_roundtrip(data):
         assert missing.stdout == b""
 
 
-def local_client(app):
-    """Adapt a Flask transport while keeping serialization in ApiClient."""
-    http = app.test_client()
-
-    def transport(method, url, data, headers):
-        parts = urlsplit(url)
-        reply = http.open(
-            parts.path, method=method, data=data, headers=headers
-        )
-        return reply.status_code, reply.data
-
-    return ApiClient(transport=transport)
-
-
-@given(data=st.binary(max_size=1000), sql=st.booleans(), bad=st.booleans())
-@settings(max_examples=12, deadline=None)
-def test_background_and_persistence(data, sql, bad):
-    with TemporaryDirectory() as folder:
-        path = str(Path(folder) / "data.sqlite")
-        store = SQLiteStore(path) if sql else MemoryStore()
-        app = create_app(store)
-        api = local_client(app)
-        person = api.person_register(locale="ru-RU", user_agent="test")
-        content = "!" if bad else base64.b64encode(data).decode("ascii")
-        query = api.query_register(
-            person=person["identifier"], content=content
-        )
-        app.extensions["jobs"].drain()
-        result = api.result_browse(query["identifier"])[0]
-        if bad:
-            assert result["state"] == "failed" and result["failure"]
-        else:
-            assert result["state"] == "done"
-            assert bz2.decompress(base64.b64decode(result["output"])) == data
-        app.extensions["jobs"].close()
-        if sql:
-            restored = SQLiteStore(path)
-            assert restored.browse("result", {}) == [result]
-            restored.close()
-
-
-@given(st.binary(max_size=100))
-@settings(max_examples=5, deadline=None)
-def test_http_returns_before_compression_finishes(data):
-    app = create_app()
-    api = local_client(app)
-    jobs = app.extensions["jobs"]
-    release = Event()
-    entered = Event()
-    compress = jobs._compress
-
-    def delayed(content):
-        entered.set()
-        if not release.wait(timeout=5):
-            raise TimeoutError("HTTP request waited for the job")
-        return compress(content)
-
+def test_storage_defensive_validation(tmp_path):
+    store = SQLiteStore(tmp_path / "jobs.sqlite")
     try:
-        with patch.object(jobs, "_compress", delayed):
-            person = api.person_register(locale="ru-RU", user_agent="test")
-            content = base64.b64encode(data).decode("ascii")
-            query = api.query_register(
-                person=person["identifier"], content=content
-            )
-            assert entered.wait(timeout=2)
-            running = api.result_browse(query["identifier"])[0]
-            assert running["state"] == "running"
-            release.set()
-            jobs.drain()
-            result = api.result_browse(query["identifier"])[0]
-            assert bz2.decompress(base64.b64decode(result["output"])) == data
+        with pytest.raises(ValueError, match="Invalid type: locale"):
+            store.add("person", dict(time=NOW, locale=NOW, user_agent="test"))
+        with pytest.raises(ValueError, match="Identifier cannot be changed"):
+            store.adjust("person", 1, {"identifier": 2})
     finally:
-        release.set()
-        jobs.close()
+        store.close()
+
+
+def test_xml_null_report_field():
+    from src.xmlio import encode, unpack
+
+    rows = [{"locale": None, "content": "<&>"}]
+    assert unpack(encode("report", rows)) == rows

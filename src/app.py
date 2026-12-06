@@ -21,6 +21,7 @@ DEFAULT_INTERVAL = 1.0
 FILTER_VALUE_COUNT = 1
 MIN_INTERVAL = 0.0
 STATUS_INTERVAL = 0.1
+SOCKET_CLOSE_WAIT = 2.0
 
 HEADERS = {"Accept": "text/xml", "Accept-Language": "ru-RU"}
 
@@ -143,16 +144,22 @@ def register_socket(app, store):
 
     @socket_api.route("/ws/result/<int:query>")
     def result_updates(socket, query):
-        if not store.browse("query", {"identifier": query}):
-            socket.send(json.dumps(dict(state="missing", failure="No query")))
-            return
-        result = store.latest_terminal(query)
-        if result is None:
-            socket.send(json.dumps(dict(state="queued", query=query)))
-        while result is None:
-            socket.receive(timeout=STATUS_INTERVAL)
-            result = store.latest_terminal(query)
+        result = await_result(socket, store, query)
         socket.send(json.dumps(result))
+        socket.receive(timeout=SOCKET_CLOSE_WAIT)
+
+
+def await_result(socket, store, query):
+    """Wait for a final record while allowing the observer to disconnect."""
+    if not store.browse("query", {"identifier": query}):
+        return dict(state="missing", failure="No query")
+    result = store.latest_terminal(query)
+    if result is None:
+        socket.send(json.dumps(dict(state="queued", query=query)))
+    while result is None:
+        socket.receive(timeout=STATUS_INTERVAL)
+        result = store.latest_terminal(query)
+    return result
 
 
 def adjust(store, entity):
